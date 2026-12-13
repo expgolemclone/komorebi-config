@@ -6,13 +6,13 @@ Monitors are detected automatically. Each uses workspace 0 with Columns on lands
 
 ## Setup
 
-The scheduled task `\komorebi` is managed by [task-scheduler-management](https://github.com/expgolemclone/task-scheduler-management). It runs the installed helper through `task-runner.exe`, elevated, immediately after logon. Register or update it locally with the selected deployment profile. [AutoHotkey](https://github.com/expgolemclone/autohotkey) owns monitor-change restart requests, not this helper.
+The scheduled task `\komorebi` is managed by [task-scheduler-management](https://github.com/expgolemclone/task-scheduler-management). It runs the installed helper through `task-runner.exe`, elevated, after logon. Register or update it locally with the selected deployment profile. [AutoHotkey](https://github.com/expgolemclone/autohotkey) owns monitor-change restart requests, not this helper.
 
-Restart requests administrator privileges when necessary, validates configuration, replaces komorebi/whkd, and verifies monitor layouts before releasing the daemons. It does not reset displays or start komorebi-bar. Logs: `%LOCALAPPDATA%/komorebi/restart.log`.
+Restart validates the generated monitor configuration, asks komorebi to restore hidden windows and stop, then verifies the new daemons and layouts. It does not reset displays or start komorebi-bar. Logs: `%LOCALAPPDATA%/komorebi/restart.log`.
 
 The `--recover-display` option additionally resets the display adapter and restarts the Night Light service. Use only for deliberate graphics recovery; displays briefly go dark.
 
-See [whkdrc](whkdrc) for all bindings. The cursor helper does not require AutoHotkey or elevation.
+See [whkdrc](whkdrc) for all bindings. Directional focus moves the cursor to the bottom center only once the selected window is in the foreground.
 
 ## Tests
 

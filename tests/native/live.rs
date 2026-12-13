@@ -18,7 +18,7 @@ fn komorebic(arguments: &[&str]) -> Command {
 #[test]
 fn installed_schema_accepts_the_configuration() {
     let root = config::directory(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
-    let configuration = config::read(&root).unwrap();
+    let mut configuration = config::read(&root).unwrap();
     let version = capture(komorebic(&["--version"]), Duration::from_secs(10)).unwrap();
     assert_eq!(
         std::str::from_utf8(&version)
@@ -39,10 +39,10 @@ fn installed_schema_accepts_the_configuration() {
         .unwrap(),
     )
     .unwrap();
-    jsonschema::validator_for(&schema)
-        .unwrap()
-        .validate(&configuration)
-        .unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    validator.validate(&configuration).unwrap();
+    model::configure_monitors(&mut configuration, &display::screens().unwrap()).unwrap();
+    validator.validate(&configuration).unwrap();
 }
 
 #[test]
@@ -88,11 +88,8 @@ fn direct_restart_verifies_daemon_monitors_layouts_processes_and_application_rul
     let log = Log::application().unwrap();
     restart::run(&Native { root, log: &log }, false).unwrap();
     let screens = display::screens().unwrap();
-    let monitor_json =
-        capture(komorebic(&["monitor-information"]), Duration::from_secs(10)).unwrap();
-    let layouts = model::layouts(&model::monitor_sizes(&monitor_json).unwrap(), &screens).unwrap();
     let state = capture(komorebic(&["state"]), Duration::from_secs(10)).unwrap();
-    model::verify_state(&state, &screens, &layouts).unwrap();
+    model::verify_state(&state, &screens).unwrap();
     let managed = [
         which::which("komorebi.exe")
             .unwrap()

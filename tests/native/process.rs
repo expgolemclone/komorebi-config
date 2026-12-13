@@ -1,9 +1,13 @@
 use komorebi_config::{
-    log::Log, process, restart::STARTUP_TIMEOUT, windows::privilege::RestartLock,
+    log::Log,
+    process,
+    restart::STARTUP_TIMEOUT,
+    windows::{privilege::RestartLock, processes},
 };
 use std::{
     ffi::OsStr,
     fs,
+    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -12,8 +16,8 @@ use std::{
 use windows::Win32::{
     Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0},
     System::Threading::{
-        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-        TerminateProcess, WaitForSingleObject,
+        CREATE_NO_WINDOW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
     },
 };
 
@@ -91,6 +95,32 @@ fn assert_ended(pid: u32) {
         );
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn shutdown_waits_for_daemon_and_never_force_kills_on_request_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let programs = ["daemon", "keys", "bar"].map(|name| {
+        dir.path()
+            .join(format!("shutdown-{}-{name}.exe", std::process::id()))
+    });
+    fs::copy(fixture(), &programs[0]).unwrap();
+    let mut daemon = Command::new(&programs[0])
+        .arg("await-shutdown")
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let rejected = processes::stop(&programs, || anyhow::bail!("stop rejected")).unwrap_err();
+    assert!(format!("{rejected:#}").contains("stop rejected"));
+    assert!(daemon.try_wait().unwrap().is_none());
+    processes::stop(&programs, || {
+        drop(daemon.stdin.take());
+        Ok(())
+    })
+    .unwrap();
+    assert!(daemon.try_wait().unwrap().unwrap().success());
+    processes::stop(&programs, || panic!("daemon is already stopped")).unwrap();
 }
 
 #[test]

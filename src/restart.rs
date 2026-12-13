@@ -1,7 +1,7 @@
 use crate::{
     config,
     log::Log,
-    model::{self, Layout, Screen, Stability},
+    model::{self, Screen, Stability},
     process::{self, Job},
     windows::{
         display::{self, Adapter},
@@ -32,9 +32,7 @@ pub trait Backend {
     fn stop(&self, prepared: &Self::Prepared) -> Result<()>;
     fn recover(&self, prepared: &Self::Prepared) -> Result<()>;
     fn start(&self, prepared: &Self::Prepared) -> Result<Self::Attempt>;
-    fn ready(&self, prepared: &Self::Prepared) -> Result<Vec<Layout>>;
-    fn apply(&self, prepared: &Self::Prepared, layouts: &[Layout]) -> Result<()>;
-    fn verify(&self, prepared: &Self::Prepared, layouts: &[Layout]) -> Result<()>;
+    fn verify(&self, prepared: &Self::Prepared) -> Result<()>;
     fn release(&self, attempt: Self::Attempt);
     fn abort(&self, attempt: Self::Attempt) -> Result<()>;
 }
@@ -46,12 +44,7 @@ pub fn run(backend: &impl Backend, recover: bool) -> Result<()> {
         backend.recover(&prepared)?;
     }
     let attempt = backend.start(&prepared)?;
-    let result = (|| {
-        let layouts = backend.ready(&prepared)?;
-        backend.apply(&prepared, &layouts)?;
-        backend.verify(&prepared, &layouts)
-    })();
-    match result {
+    match backend.verify(&prepared) {
         Ok(()) => {
             backend.release(attempt);
             Ok(())
@@ -74,8 +67,8 @@ pub struct Prepared {
     komorebic: PathBuf,
     path: OsString,
     screens: Vec<Screen>,
-    managed: [PathBuf; 2],
-    stop: Vec<PathBuf>,
+    startup: tempfile::TempPath,
+    programs: [PathBuf; 3],
     adapter: Option<Adapter>,
     pnputil: Option<PathBuf>,
 }
@@ -128,8 +121,8 @@ impl Backend for Native<'_> {
     fn prepare(&self, recover: bool) -> Result<Prepared> {
         self.log.event("preflight")?;
         let executable = env::current_exe().context("resolving the running native helper")?;
-        let configuration = config::read(&self.root)?;
-        let version = config::schema_version(&configuration)?;
+        let mut configuration = config::read(&self.root)?;
+        let version = config::schema_version(&configuration)?.to_owned();
         let komorebic = installed("komorebic.exe")?;
         let komorebi = installed("komorebi.exe")?;
         let whkd = installed("whkd.exe")?;
@@ -174,13 +167,17 @@ impl Backend for Native<'_> {
             .parent()
             .context("komorebi directory is missing")?
             .join("komorebi-bar.exe");
-        let stop = vec![komorebi.clone(), whkd.clone(), bar];
+        model::configure_monitors(&mut configuration, &screens)?;
+        let mut staged = tempfile::Builder::new()
+            .suffix(".json")
+            .tempfile_in(config::data_directory()?)?;
+        serde_json::to_writer(&mut staged, &configuration)?;
         let prepared = Prepared {
             komorebic,
             path,
             screens,
-            managed: [komorebi, whkd],
-            stop,
+            startup: staged.into_temp_path(),
+            programs: [komorebi, whkd, bar],
             adapter,
             pnputil,
         };
@@ -200,11 +197,11 @@ impl Backend for Native<'_> {
             &prepared.komorebic,
             &["check", "--komorebi-config"],
         );
-        check.arg(self.root.join("komorebi.json"));
+        check.arg(&prepared.startup);
         process::capture(check, COMMAND_TIMEOUT)
             .context("installed komorebic rejected the configuration before shutdown")?;
         // Detect conflicting same-session installations before any stop or setting mutation.
-        processes::find(&prepared.stop, false)?;
+        processes::find(&prepared.programs, false)?;
         Ok(prepared)
     }
 
@@ -222,7 +219,10 @@ impl Backend for Native<'_> {
             )
             .ok()?;
         }
-        processes::stop(&prepared.stop)
+        processes::stop(&prepared.programs, || {
+            self.command(prepared, &["stop"], COMMAND_TIMEOUT)?;
+            Ok(())
+        })
     }
 
     fn recover(&self, prepared: &Prepared) -> Result<()> {
@@ -275,16 +275,20 @@ impl Backend for Native<'_> {
     fn start(&self, prepared: &Prepared) -> Result<Job> {
         // The upstream launcher supplies the hidden interactive startup required by
         // komorebi's AllowSetForegroundWindow check. CREATE_NO_WINDOW is not equivalent.
+        // Publish the preflighted file only after the old daemon has stopped watching it.
+        let startup = prepared
+            .startup
+            .with_file_name("komorebi-config.generated.json");
+        std::fs::rename(&prepared.startup, &startup).context("publishing startup configuration")?;
         self.log
             .event("starting komorebi with upstream background launcher")?;
-        let mut attempt = process::start(
-            self.invocation(
-                prepared,
-                &prepared.komorebic,
-                &["start", "--clean-state", "--whkd"],
-            ),
-            &self.log.output()?,
-        )?;
+        let mut command = self.invocation(
+            prepared,
+            &prepared.komorebic,
+            &["start", "--clean-state", "--whkd", "--config"],
+        );
+        command.arg(startup);
+        let mut attempt = process::start(command, &self.log.output()?)?;
         attempt.wait_success(LAUNCH_TIMEOUT)?;
         self.log.event(format!(
             "upstream launcher PID {} exited successfully; retaining descendants until verification",
@@ -293,87 +297,34 @@ impl Backend for Native<'_> {
         Ok(attempt)
     }
 
-    fn ready(&self, prepared: &Prepared) -> Result<Vec<Layout>> {
-        self.log.event("waiting for komorebi IPC")?;
+    fn verify(&self, prepared: &Prepared) -> Result<()> {
+        self.log
+            .event("waiting for configured monitors and managed processes")?;
         let mut failure = String::new();
-        let monitors = poll(STARTUP_TIMEOUT, Duration::from_millis(200), |remaining| {
-            let running = processes::find(&prepared.managed[..1], false)?;
-            if !single_process(running.len())? {
-                failure = "komorebi has not started yet".into();
-                return Ok(None);
+        poll(STARTUP_TIMEOUT, Duration::from_millis(200), |remaining| {
+            let running = processes::find(&prepared.programs, false)?;
+            let [komorebi, whkd, bar] = &prepared.programs;
+            let count = |path: &Path| running.iter().filter(|p| p.executable == path).count();
+            ensure!(count(bar) == 0, "unexpected komorebi-bar process");
+            for path in [komorebi, whkd] {
+                if !single_process(count(path))? {
+                    failure = format!("{} has not started yet", path.display());
+                    return Ok(None);
+                }
             }
-            match self.command(
-                prepared,
-                &["monitor-information"],
-                remaining.min(Duration::from_secs(2)),
-            ) {
-                Ok(json) => Ok(Some(model::monitor_sizes(&json)?)),
+            let state = self.command(prepared, &["state"], remaining.min(Duration::from_secs(2)));
+            match state.and_then(|json| model::verify_state(&json, &prepared.screens)) {
+                Ok(()) => Ok(Some(())),
                 Err(error) => {
                     failure = format!("{error:#}");
                     Ok(None)
                 }
             }
         })
-        .with_context(|| format!("komorebi IPC failed readiness; last probe: {failure}"))?;
-        self.log.event("waiting for managed processes")?;
-        poll(Duration::from_secs(15), Duration::from_millis(200), |_| {
-            let processes = processes::find(&prepared.managed, false)?;
-            let mut ready = true;
-            for path in &prepared.managed {
-                let count = processes
-                    .iter()
-                    .filter(|process| {
-                        process
-                            .executable
-                            .to_string_lossy()
-                            .eq_ignore_ascii_case(&path.to_string_lossy())
-                    })
-                    .count();
-                ready &= single_process(count)
-                    .with_context(|| format!("waiting for {}", path.display()))?;
-            }
-            Ok(ready.then_some(()))
-        })?;
+        .with_context(|| format!("komorebi startup verification failed; last probe: {failure}"))?;
         ensure!(
             display::screens()? == prepared.screens,
             "physical monitor topology changed during startup"
-        );
-        model::layouts(&monitors, &prepared.screens)
-    }
-
-    fn apply(&self, prepared: &Prepared, layouts: &[Layout]) -> Result<()> {
-        for (index, layout) in layouts.iter().enumerate() {
-            self.command(
-                prepared,
-                &[
-                    "workspace-layout",
-                    &index.to_string(),
-                    "0",
-                    layout.command(),
-                ],
-                COMMAND_TIMEOUT,
-            )?;
-        }
-        Ok(())
-    }
-
-    fn verify(&self, prepared: &Prepared, layouts: &[Layout]) -> Result<()> {
-        ensure!(
-            display::screens()? == prepared.screens,
-            "physical monitor topology changed while applying layouts"
-        );
-        model::verify_state(
-            &self.command(prepared, &["state"], COMMAND_TIMEOUT)?,
-            &prepared.screens,
-            layouts,
-        )?;
-        let running = processes::find(&prepared.stop, false)?;
-        ensure!(
-            running.len() == 2
-                && running
-                    .iter()
-                    .all(|process| prepared.managed.contains(&process.executable)),
-            "unexpected managed process set after restart"
         );
         self.log
             .event("verified monitors, layouts, and managed processes")
@@ -418,14 +369,7 @@ mod tests {
         fn start(&self, _: &()) -> Result<()> {
             self.stage("start")
         }
-        fn ready(&self, _: &()) -> Result<Vec<Layout>> {
-            self.stage("ready")?;
-            Ok(vec![Layout::Columns])
-        }
-        fn apply(&self, _: &(), _: &[Layout]) -> Result<()> {
-            self.stage("apply")
-        }
-        fn verify(&self, _: &(), _: &[Layout]) -> Result<()> {
+        fn verify(&self, _: &()) -> Result<()> {
             self.stage("verify")
         }
         fn release(&self, _: ()) {
@@ -452,9 +396,7 @@ mod tests {
         run(&fake, false).unwrap();
         assert_eq!(
             *fake.events.borrow(),
-            [
-                "prepare", "stop", "start", "ready", "apply", "verify", "release"
-            ]
+            ["prepare", "stop", "start", "verify", "release"]
         );
     }
 
@@ -467,9 +409,7 @@ mod tests {
         run(&fake, true).unwrap();
         assert_eq!(
             *fake.events.borrow(),
-            [
-                "prepare", "stop", "recover", "start", "ready", "apply", "verify", "release"
-            ]
+            ["prepare", "stop", "recover", "start", "verify", "release"]
         );
     }
 
@@ -484,15 +424,15 @@ mod tests {
     }
 
     #[test]
-    fn every_post_start_failure_aborts_without_release() {
-        for stage in ["ready", "apply", "verify"] {
-            let fake = Fake {
-                events: RefCell::default(),
-                fail: Some(stage),
-            };
-            assert!(run(&fake, false).is_err());
-            assert_eq!(fake.events.borrow().last(), Some(&"abort"));
-            assert!(!fake.events.borrow().contains(&"release"));
-        }
+    fn failed_verification_aborts_without_release() {
+        let fake = Fake {
+            events: RefCell::default(),
+            fail: Some("verify"),
+        };
+        assert!(run(&fake, false).is_err());
+        assert_eq!(
+            *fake.events.borrow(),
+            ["prepare", "stop", "start", "verify", "abort"]
+        );
     }
 }

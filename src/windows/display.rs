@@ -1,18 +1,21 @@
-use super::wide;
-use crate::model::{Screen, Size, cursor_target};
+use super::{poll, wide};
+use crate::{
+    model::{Screen, Size, cursor_target, focused_hwnd},
+    process,
+};
 use anyhow::{Context, Result, ensure};
-use std::mem::size_of;
+use std::{mem::size_of, process::Command, time::Duration};
 use windows::{
     Win32::{
         Devices::DeviceAndDriverInstallation::*,
-        Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, LPARAM, RECT},
+        Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, HWND, LPARAM, RECT},
         Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO},
         UI::{
             HiDpi::{
                 DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
                 SetThreadDpiAwarenessContext,
             },
-            WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, SetCursorPos},
+            WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, IsIconic, SetCursorPos},
         },
     },
     core::{BOOL, Error, HRESULT, PCWSTR},
@@ -92,24 +95,27 @@ pub fn screens() -> Result<Vec<Screen>> {
         !state.screens.is_empty(),
         "Windows reported no active screens"
     );
-    for screen in &state.screens {
-        screen.size.validate()?;
-    }
     state.screens.sort();
     Ok(state.screens)
 }
 
 pub fn move_cursor() -> Result<()> {
+    // Query after the focus command, then wait only for that specific window.
+    let mut command = Command::new(which::which("komorebic.exe")?);
+    command.arg("state");
+    let state = process::capture(command, Duration::from_secs(1))?;
+    let window = HWND(focused_hwnd(&state)? as *mut _);
     let _dpi = Dpi::enter()?;
-    let window = unsafe { GetForegroundWindow() };
-    ensure!(!window.0.is_null(), "no foreground window");
+    poll(Duration::from_millis(150), Duration::from_millis(5), |_| {
+        Ok((!window.0.is_null() && unsafe { GetForegroundWindow() } == window).then_some(()))
+    })?;
     let mut rect = RECT::default();
     unsafe {
         GetWindowRect(window, &mut rect)?;
     }
     let (x, y) = cursor_target(rect.left, rect.top, rect.right, rect.bottom)?;
     ensure!(
-        unsafe { GetForegroundWindow() } == window,
+        unsafe { GetForegroundWindow() } == window && !unsafe { IsIconic(window) }.as_bool(),
         "foreground window changed while reading its bounds"
     );
     unsafe {

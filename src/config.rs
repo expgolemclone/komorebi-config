@@ -5,6 +5,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub fn data_directory() -> Result<PathBuf> {
+    let root = PathBuf::from(env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is missing")?);
+    ensure!(root.is_absolute(), "LOCALAPPDATA must be absolute");
+    Ok(root.join("komorebi"))
+}
+
 pub fn system_tool(relative: &str) -> Result<PathBuf> {
     let root = PathBuf::from(env::var_os("SystemRoot").context("SystemRoot is missing")?);
     ensure!(root.is_absolute(), "SystemRoot must be absolute");

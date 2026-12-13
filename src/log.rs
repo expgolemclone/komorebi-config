@@ -1,9 +1,8 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use std::{
-    env,
     fs::{self, File, OpenOptions},
     io::Write,
-    path::{Path, PathBuf},
+    path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -13,9 +12,7 @@ pub struct Log {
 
 impl Log {
     pub fn application() -> Result<Self> {
-        let root = PathBuf::from(env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is missing")?);
-        ensure!(root.is_absolute(), "LOCALAPPDATA must be absolute");
-        Self::open(&root.join("komorebi/restart.log"))
+        Self::open(&crate::config::data_directory()?.join("restart.log"))
     }
 
     pub fn open(path: &Path) -> Result<Self> {

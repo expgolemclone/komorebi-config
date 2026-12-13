@@ -23,6 +23,9 @@ fn main() {
                 io::stdout().write_all(&[b'x'; 1024]).unwrap();
             }
         }
+        "await-shutdown" => {
+            io::stdin().read_line(&mut String::new()).unwrap();
+        }
         "sleep" => {
             fs::write(&args[1], std::process::id().to_string()).unwrap();
             thread::sleep(Duration::from_secs(60));

@@ -131,8 +131,22 @@ pub fn find(paths: &[PathBuf], terminate: bool) -> Result<Vec<ManagedProcess>> {
     Ok(result)
 }
 
-pub fn stop(paths: &[PathBuf]) -> Result<()> {
-    let processes = find(paths, true)?;
+pub fn stop(programs: &[PathBuf; 3], stop_daemon: impl FnOnce() -> Result<()>) -> Result<()> {
+    let [daemon, ..] = programs;
+    let running = find(std::slice::from_ref(daemon), false)?;
+    ensure!(
+        running.len() <= 1,
+        "multiple komorebi daemons in this session"
+    );
+    if let Some(process) = running.first() {
+        // Only komorebi knows which windows need to be uncloaked.
+        stop_daemon().context("requesting graceful komorebi shutdown")?;
+        ensure!(
+            wait(process.handle.0, Duration::from_secs(10))?,
+            "komorebi did not exit after graceful shutdown"
+        );
+    }
+    let processes = find(&programs[1..], true)?;
     for process in &processes {
         if let Err(error) = unsafe { TerminateProcess(process.handle.0, 1) }
             && !wait(process.handle.0, Duration::ZERO)?
@@ -152,7 +166,7 @@ pub fn stop(paths: &[PathBuf]) -> Result<()> {
         );
     }
     ensure!(
-        find(paths, false)?.is_empty(),
+        find(programs, false)?.is_empty(),
         "a managed process restarted during shutdown"
     );
     Ok(())

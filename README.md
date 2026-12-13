@@ -6,6 +6,8 @@ Monitors are detected automatically. Each uses workspace 0 with Columns on lands
 
 ## Setup
 
+Build the cross-monitor minimize fix with `./komorebi/build.ps1` using Git for Windows and Rust. Run `komorebic stop`, replace the installed `komorebi.exe` with `target/komorebi/release/komorebi.exe`, then run the scheduled task.
+
 The scheduled task `\komorebi` is managed by [task-scheduler-management](https://github.com/expgolemclone/task-scheduler-management). It runs the installed helper through `task-runner.exe`, elevated, after logon. Register or update it locally with the selected deployment profile. [AutoHotkey](https://github.com/expgolemclone/autohotkey) owns monitor-change restart requests, not this helper.
 
 Restart validates the generated monitor configuration, asks komorebi to restore hidden windows and stop, then verifies the new daemons and layouts. It does not reset displays or start komorebi-bar. Logs: `%LOCALAPPDATA%/komorebi/restart.log`.

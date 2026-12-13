@@ -1,0 +1,138 @@
+--- a/komorebi/src/process_event.rs
++++ b/komorebi/src/process_event.rs
+@@ -280,18 +280,6 @@
+                         window.hwnd
+                     );
+-                } else {
+-                    let mut hide = false;
+-
+-                    {
+-                        let programmatically_hidden_hwnds = HIDDEN_HWNDS.lock();
+-                        if !programmatically_hidden_hwnds.contains(&window.hwnd) {
+-                            hide = true;
+-                        }
+-                    }
+-
+-                    if hide {
+-                        self.focused_workspace_mut()?.remove_window(window.hwnd)?;
+-                        self.update_focused_workspace(false, false)?;
+-                    }
++                } else if !HIDDEN_HWNDS.lock().contains(&window.hwnd) {
++                    self.remove_minimized_window(window.hwnd)?;
+                 }
+             }
+--- a/komorebi/src/window_manager.rs
++++ b/komorebi/src/window_manager.rs
+@@ -1506,4 +1506,25 @@
+     }
+
++    pub(crate) fn remove_minimized_window(&mut self, hwnd: isize) -> eyre::Result<()> {
++        // SystemMinimizeStart can arrive after focus has moved to another monitor.
++        let focused = self.focused_monitor_idx();
++        let offset = self.work_area_offset;
++        for (idx, monitor) in self.monitors_mut().iter_mut().enumerate() {
++            if let Some(workspace) = monitor.focused_workspace_mut()
++                && workspace.contains_window(hwnd)
++            {
++                if idx == focused {
++                    workspace.remove_window(hwnd)?;
++                    return self.update_focused_workspace(false, false);
++                }
++
++                // Neither a newly exposed stack member nor the desktop should take focus.
++                workspace.detach_window(hwnd)?;
++                return monitor.update_focused_workspace(offset);
++            }
++        }
++        Ok(())
++    }
++
+     pub fn update_focused_workspace_by_monitor_idx(&mut self, idx: usize) -> eyre::Result<()> {
+         let offset = self.work_area_offset;
+@@ -3960,4 +3981,33 @@
+     }
+
++    #[test]
++    fn minimize_on_another_monitor_updates_only_the_owner() {
++        let (mut wm, _context) = setup_window_manager();
++        for id in 1..=2 {
++            let mut m = Monitor::placeholder();
++            m.work_area_size.right = 1920;
++            m.work_area_size.bottom = 1080;
++            let mut ws = Workspace::default();
++            ws.new_container_for_window(Window::from(id));
++            m.workspaces_mut().push_back(ws);
++            wm.monitors_mut().push_back(m);
++        }
++        let active = wm.monitors()[0].clone();
++        wm.focused_workspace_for_monitor_idx_mut(1)
++            .unwrap()
++            .new_container_for_window(Window::from(3));
++
++        wm.remove_minimized_window(2).unwrap();
++        wm.remove_minimized_window(2).unwrap();
++
++        assert_eq!(wm.focused_monitor_idx(), 0);
++        assert_eq!(wm.monitors()[0], active);
++        let owner = wm.focused_workspace_for_monitor_idx(1).unwrap();
++        assert_eq!(owner.globals.work_area, wm.monitors()[1].work_area_size);
++        assert_eq!(owner.containers().len(), 1);
++        assert_eq!(owner.resize_dimensions.len(), 1);
++        assert!(owner.contains_window(3));
++    }
++
+     #[test]
+     fn test_focus_workspace() {
+--- a/komorebi/src/workspace.rs
++++ b/komorebi/src/workspace.rs
+@@ -1063,9 +1063,17 @@
+
+     pub fn remove_window(&mut self, hwnd: isize) -> eyre::Result<()> {
++        if let Some(next) = self.detach_window(hwnd)? {
++            next.focus(false)?;
++        }
++        Ok(())
++    }
++
++    /// Remove the window and return any newly exposed stack member without activating it.
++    pub(crate) fn detach_window(&mut self, hwnd: isize) -> eyre::Result<Option<Window>> {
+         border_manager::delete_border(hwnd);
+
+         if self.floating_windows().iter().any(|w| w.hwnd == hwnd) {
+             self.floating_windows_mut().retain(|w| w.hwnd != hwnd);
+-            return Ok(());
++            return Ok(None);
+         }
+
+@@ -1089,5 +1097,5 @@
+             }
+
+-            return Ok(());
++            return Ok(None);
+         }
+
+@@ -1098,5 +1106,5 @@
+             self.maximized_window = None;
+             self.maximized_window_restore_idx = None;
+-            return Ok(());
++            return Ok(None);
+         }
+
+@@ -1122,13 +1130,12 @@
+         if container.windows().is_empty() {
+             self.remove_container_by_idx(container_idx);
+-            self.focus_previous_container();
++            if container_idx <= self.focused_container_idx() {
++                self.focus_previous_container();
++            }
++            Ok(None)
+         } else {
+             container.load_focused_window();
+-            if let Some(window) = container.focused_window() {
+-                window.focus(false)?;
+-            }
++            Ok(container.focused_window().copied())
+         }
+-
+-        Ok(())
+     }

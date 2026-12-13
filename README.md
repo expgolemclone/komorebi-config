@@ -6,7 +6,7 @@ Monitors are detected automatically. Each uses workspace 0 with Columns on lands
 
 ## Setup
 
-For the cross-monitor minimize fix, run `cargo build --locked --release -p komorebi --bin komorebi` in the [komorebi fork](https://github.com/expgolemclone/komorebi/tree/09f27f30692d94e5ad701efa76b92610fd7dbf2c). Run `komorebic stop`, replace the installed `komorebi.exe` with the fork's `target/release/komorebi.exe`, then run the scheduled task.
+For the cross-monitor minimize fix, run `cargo build --locked --release -p komorebi --bin komorebi` in the [komorebi fork](https://github.com/expgolemclone/komorebi/tree/5cebebb3b1e88afe0a0bb16fd20a8fb077dcaaf8). Run `komorebic stop`, replace the installed `komorebi.exe` with the fork's `target/release/komorebi.exe`, then run the scheduled task.
 
 The scheduled task `\komorebi` is managed by [task-scheduler-management](https://github.com/expgolemclone/task-scheduler-management). It runs the installed helper through `task-runner.exe`, elevated, after logon. Register or update it locally with the selected deployment profile. [AutoHotkey](https://github.com/expgolemclone/autohotkey) owns monitor-change restart requests, not this helper.
 
